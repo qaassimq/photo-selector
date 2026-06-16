@@ -1,0 +1,12 @@
+# Heavy ML stack for the semantic (CLIP) scorer.
+# Installed separately/in-background. The app runs without these via the
+# deterministic fallback embedding backend (see app/scoring/semantic_scorer.py),
+# but real open-vocabulary scoring requires them.
+#
+# On the RTX 3070 production box, install the CUDA build of torch instead
+# (see https://pytorch.org). This file pins the CPU build for the dev machine
+# (NVIDIA MX350 / 2 GB — too small for the GPU path).
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.8.0
+open_clip_torch==2.30.0
+onnxruntime==1.20.1
