@@ -19,6 +19,25 @@ export const api = {
   importSet: (doc, activate = false) =>
     http.post(`/criteria-sets/import?activate=${activate}`, { document: doc }).then((r) => r.data),
 
+  // AI criteria suggestion
+  suggestFromPhoto: (file, setId = null, topK = 6) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    const q = new URLSearchParams({ top_k: topK })
+    if (setId) q.append('set_id', setId)
+    return http
+      .post(`/suggest-criteria?${q.toString()}`, fd, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 180000,
+      })
+      .then((r) => r.data)
+  },
+
+  // folder picker
+  fsList: (path = null) =>
+    http.get('/fs/list', { params: path ? { path } : {} }).then((r) => r.data),
+  nativeDialog: () => http.post('/fs/native-dialog', null, { timeout: 600000 }).then((r) => r.data),
+
   // runs
   scanPreview: (folder_path) => http.post('/scan/preview', { folder_path }).then((r) => r.data),
   startRun: (folder_path, criteria_set_id = null) =>

@@ -21,6 +21,7 @@
 - [10. Phased Roadmap](#10-phased-roadmap)
 - [11. Testing & Validation](#11-testing-validation)
 - [12. Risks & Edge Cases](#12-risks-edge-cases)
+- [13. AI Criteria Suggestion (from a sample photo)](#13-ai-criteria-suggestion-from-a-sample-photo)
 
 ## 0. Locked Technical Decisions (Source of Truth)
 
@@ -1074,3 +1075,30 @@ The scoring pipeline (Sections 1–3) produces deterministic numbers, but those 
 ### Human-in-the-loop philosophy
 
 Every automated decision in this tool is **advisory and reversible**. The scores narrow hundreds-to-thousands of frames down to a reviewable shortlist, but the photographer makes the final call — which is why the UI always exposes per-criterion sub-scores, flags low-confidence semantic matches, and lets users re-weight and re-score from cache in seconds. When the model is uncertain (negative-pair scores near zero, gated images, decode failures), the system **surfaces the ambiguity rather than hiding it**, treating those frames as candidates for human attention instead of silently dropping them. The goal is to make a fast culling pass trustworthy by being transparent about what it does not know.
+
+## 13. AI Criteria Suggestion (from a sample photo)
+
+A setup accelerator: the user uploads **one representative frame** and the system proposes a starter set of criteria, so a photographer doesn't have to invent prompts from a blank slate. Suggestions are advisory — nothing is added until the user picks them and saves.
+
+### 13.1 Why zero-shot, not a caption generator
+
+The locked semantic model (§0.1) is **OpenCLIP — an image↔text matcher, not a generative captioner**. So "AI analysis" is implemented as **zero-shot ranking**: the uploaded image is embedded once, then cosine-scored against a curated **candidate library** of event-photography prompts (emotion / moments / people / composition). The best matches become ready-to-add **semantic** criteria. This reuses the existing CLIP backend with **no new heavy dependency**, stays fully **offline**, and degrades to the deterministic stub backend for tests. (A generative VLM such as BLIP/LLaVA could later produce free-form prompts; it is deliberately out of scope to keep the stack locked and the footprint small.)
+
+### 13.2 Flow
+
+1. **Upload** one image (JPEG/RAW) in the Criteria screen → `POST /api/suggest-criteria` (multipart).
+2. Backend decodes to a preview (`decode_upload`, reusing the §0.6 RAW/JPEG path), embeds it with CLIP, and scores it against the cached candidate-library text embeddings.
+3. Returns the **top-K semantic** suggestions (each shaped as an addable criterion: `prompt_pos`, optional contrasting `prompt_neg`, default `weight`/`direction`/`threshold_mode`, plus a 0–100 `confidence` from the §6.4 cosine calibration) **and** three **recommended technical** criteria carrying the image's measured CV readings (sharpness, exposure, contrast).
+4. Suggestions already present in the active set are **deduplicated** by name/prompt.
+5. The user ticks the ones to keep → they merge into the working criteria document → **Save** persists via the normal `PUT /criteria-sets/{id}` validation path. No special mutation endpoint; suggestions are just pre-filled criteria.
+
+### 13.3 Module & API additions
+
+- `app/suggest/suggester.py` — `CANDIDATE_LIBRARY` + `suggest_from_image(image, existing_names, existing_prompts, top_k)`; candidate text embeddings cached per model tag.
+- `app/decode/decoder.py` — `decode_upload(filename, data)` (in-memory JPEG/PNG fast path; RAW via temp file → existing decode path).
+- `api` — `POST /api/suggest-criteria` (file upload, optional `set_id`, `top_k`).
+- Frontend — a **"Suggest from photo"** dialog in the Criteria view: upload + preview, confidence-ranked checklist (semantic + technical), and "Add selected".
+
+### 13.4 Limits & guardrails
+
+CLIP confidence is **relative, not calibrated truth** — the dialog shows a confidence % and (per §12) the same tears-of-joy-vs-distress ambiguity applies, so suggestions are a starting point to edit, not a final set. If the real model isn't installed (stub backend active), the UI warns that semantic matches aren't meaningful; technical suggestions (pure CV) remain valid. Suggestions never auto-apply, never overwrite existing criteria, and respect the §5.4 weight/threshold contracts.

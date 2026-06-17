@@ -6,6 +6,8 @@ Never a full-resolution decode. JPEG/PNG: read directly. Output is downscaled to
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -78,3 +80,26 @@ def decode_preview(ref: FileRef) -> np.ndarray:
     if img is None:
         raise DecodeError(f"decoded empty image: {ref.path}")
     return _resize_long_edge(img, settings.preview_long_edge)
+
+
+def decode_upload(filename: str, data: bytes) -> np.ndarray:
+    """Decode an in-memory uploaded image (JPEG/PNG fast path, RAW via temp file)."""
+    ext = (Path(filename).suffix.lower() or ".jpg")
+    if not is_raw(ext):
+        arr = np.frombuffer(data, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is not None:
+            return _resize_long_edge(img, settings.preview_long_edge)
+    # RAW, or a format OpenCV's in-memory decoder missed: round-trip via a temp
+    # file and reuse the full decode path (rawpy embedded-preview / half-size).
+    tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
+    try:
+        tmp.write(data)
+        tmp.close()
+        ref = FileRef(path=tmp.name, hash="upload", ext=ext, size=len(data))
+        return decode_preview(ref)
+    finally:
+        try:
+            os.unlink(tmp.name)
+        except OSError:
+            pass

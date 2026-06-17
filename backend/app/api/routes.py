@@ -8,8 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from sse_starlette.sse import EventSourceResponse
 
@@ -204,6 +205,58 @@ def export_run(
     return JSONResponse(
         payload, headers={"Content-Disposition": f'attachment; filename="run-{run_id}.json"'}
     )
+
+
+# --- AI criteria suggestion -------------------------------------------------
+@router.post("/suggest-criteria")
+async def suggest_criteria(
+    request: Request,
+    file: UploadFile = File(...),
+    set_id: Optional[str] = Query(None),
+    top_k: int = Query(6, ge=1, le=12),
+):
+    from ..decode.decoder import decode_upload
+    from ..suggest.suggester import suggest_from_image
+
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "empty upload")
+    try:
+        img = decode_upload(file.filename or "upload.jpg", data)
+    except Exception:
+        raise HTTPException(400, "could not decode uploaded image")
+
+    repo = _repo(request)
+    cset = None
+    if set_id:
+        got = repo.get_set(set_id)
+        cset = got[1] if got else None
+    else:
+        _, cset = repo.get_active()
+    names = {c.name for c in cset.criteria} if cset else set()
+    prompts = {c.prompt_pos for c in cset.criteria if c.prompt_pos} if cset else set()
+    return suggest_from_image(img, names, prompts, top_k=top_k)
+
+
+# --- filesystem browsing / folder picker ------------------------------------
+@router.get("/fs/list")
+def fs_list(request: Request, path: Optional[str] = Query(None)):
+    from ..fs.browser import list_dir
+    try:
+        return list_dir(path)
+    except (NotADirectoryError, FileNotFoundError):
+        raise HTTPException(400, f"not a directory: {path}")
+    except PermissionError:
+        raise HTTPException(403, f"permission denied: {path}")
+
+
+@router.post("/fs/native-dialog")
+def fs_native_dialog(request: Request):
+    from ..fs.browser import native_pick
+    res = native_pick()
+    if not res["available"]:
+        raise HTTPException(501, "native folder dialog unavailable on this server")
+    return res
 
 
 # --- scan preview + thumbs --------------------------------------------------

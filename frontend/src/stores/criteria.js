@@ -59,6 +59,38 @@ export const useCriteriaStore = defineStore('criteria', {
     removeCriterion(id) {
       this.doc.criteria = this.doc.criteria.filter((c) => c.id !== id)
     },
+    addSuggested(suggestions) {
+      // Merge AI suggestions into the working doc, skipping duplicates by name.
+      const now = new Date().toISOString()
+      const existing = new Set(this.doc.criteria.map((c) => c.name.trim().toLowerCase()))
+      let added = 0
+      for (const s of suggestions) {
+        if (existing.has(s.name.trim().toLowerCase())) continue
+        const c = {
+          id: newId(),
+          name: s.name,
+          type: s.type,
+          enabled: true,
+          weight: s.weight ?? 0.2,
+          direction: s.direction ?? 'higher',
+          threshold: s.threshold ?? 0,
+          threshold_mode: s.threshold_mode ?? 'penalty',
+          created_at: now,
+          updated_at: now,
+        }
+        if (s.type === 'technical') {
+          c.metric_key = s.metric_key
+          c.params = s.params ?? {}
+        } else {
+          c.prompt_pos = s.prompt_pos
+          c.prompt_neg = s.prompt_neg ?? null
+        }
+        this.doc.criteria.push(c)
+        existing.add(s.name.trim().toLowerCase())
+        added++
+      }
+      return added
+    },
     async save() {
       this.error = null
       try {
