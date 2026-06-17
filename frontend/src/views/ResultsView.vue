@@ -10,6 +10,10 @@
         {{ data.counts.gated }} gated
       </v-chip>
       <v-spacer />
+      <v-btn color="primary" variant="tonal" prepend-icon="mdi-sync" :loading="reranking" @click="rerank">
+        Re-rank
+      </v-btn>
+      <v-btn variant="text" prepend-icon="mdi-folder-refresh" @click="rescan">Rescan folder</v-btn>
       <v-btn variant="text" prepend-icon="mdi-file-delimited" :href="csvUrl">CSV</v-btn>
       <v-btn variant="text" prepend-icon="mdi-code-json" :href="jsonUrl">JSON</v-btn>
     </div>
@@ -118,20 +122,27 @@
       title="No images to show"
       text="Adjust the filters, or check that the run produced results."
     />
+
+    <v-snackbar v-model="snackbar" :timeout="2500" color="primary">{{ snackbarText }}</v-snackbar>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../api/client'
 import { useResultsStore } from '../stores/results'
 
 const props = defineProps({ runId: String })
 const store = useResultsStore()
+const router = useRouter()
 
 const sortKey = ref('overall')
 const shortlistOnly = ref(false)
 const hideGated = ref(true)
+const reranking = ref(false)
+const snackbar = ref(false)
+const snackbarText = ref('')
 
 const data = computed(() => store.data)
 const csvUrl = computed(() => api.exportRunUrl(props.runId, 'csv', shortlistOnly.value))
@@ -168,6 +179,35 @@ function scoreColor(v) {
   if (v >= 45) return 'primary'
   if (v >= 25) return 'warning'
   return 'error'
+}
+
+async function rerank() {
+  // Instant re-rank: re-applies the current active criteria over cached
+  // metrics/embeddings (no folder rescan). Reflects saved criteria edits.
+  reranking.value = true
+  try {
+    await store.rescore()
+    snackbarText.value = 'Re-ranked with current criteria'
+  } catch (e) {
+    snackbarText.value = e?.response?.data?.detail || 'Re-rank failed'
+  } finally {
+    reranking.value = false
+    snackbar.value = true
+  }
+}
+
+async function rescan() {
+  // Full re-run on the same folder (picks up added/removed files), current criteria.
+  const folder = data.value?.folder_path
+  if (!folder) return
+  try {
+    const { run_id } = await api.startRun(folder)
+    localStorage.setItem('lastRunId', run_id)
+    router.push(`/progress/${run_id}`)
+  } catch (e) {
+    snackbarText.value = e?.response?.data?.detail || 'Rescan failed'
+    snackbar.value = true
+  }
 }
 
 onMounted(() => store.fetchResults(props.runId))

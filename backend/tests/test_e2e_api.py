@@ -107,3 +107,34 @@ def test_start_run_rejects_bad_folder():
     with TestClient(app) as client:
         r = client.post("/api/runs", json={"folder_path": "C:/nonexistent/path/xyz"})
         assert r.status_code == 400
+
+
+def test_rescore_reflects_edited_active_criteria(sample_shoot):
+    """Editing the active criteria then re-ranking must change the result (bug fix)."""
+    with TestClient(app) as client:
+        orig_active = client.get("/api/criteria-sets/active").json()["id"]
+        run_id = app.state.manager.run_sync(str(sample_shoot))   # default criteria
+        before = client.get(f"/api/runs/{run_id}/results").json()
+        before_overall = {im["filename"]: im["overall"] for im in before["images"]}
+
+        # switch the active set to a single contrast-only criterion
+        doc = {
+            "schema_version": 1, "name": "Contrast only",
+            "criteria": [{
+                "id": "c-con", "name": "Contrast", "type": "technical", "metric_key": "contrast",
+                "params": {}, "enabled": True, "weight": 1.0, "direction": "higher",
+                "threshold": 0, "threshold_mode": "penalty",
+                "created_at": "2026-06-16T00:00:00Z", "updated_at": "2026-06-16T00:00:00Z",
+            }],
+        }
+        client.post("/api/criteria-sets?activate=true", json=doc)
+
+        # instant re-rank of the EXISTING run with the now-active criteria
+        after = client.post(f"/api/runs/{run_id}/rescore").json()
+        after_overall = {im["filename"]: im["overall"] for im in after["images"]}
+
+        assert before_overall != after_overall                       # results actually changed
+        assert all(len(im["criteria"]) == 1 and im["criteria"][0]["name"] == "Contrast"
+                   for im in after["images"])                        # snapshot updated to new criteria
+
+        client.post(f"/api/criteria-sets/{orig_active}/activate")    # restore for other tests

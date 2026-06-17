@@ -83,18 +83,23 @@ class JobManager:
     def cancel(self, run_id: str) -> None:
         self._cancel.add(run_id)
 
-    def rescore(self, run_id: str) -> None:
-        """Pure re-rank from cached results — recombine + re-rank, no inference.
+    def rescore(self, run_id: str, criteria_set_id: Optional[str] = None) -> None:
+        """Instant re-rank with the CURRENT criteria (§6.9) — no folder rescan.
 
-        Re-applies the run's snapshotted criteria over the cached per-criterion
-        sub-scores. (Editing the active set then calling this is the §6.9 path.)
+        Re-applies the active (or given) criteria set over the run's cached CV
+        metrics + image embeddings, then updates the run's snapshot to the
+        criteria actually applied. This is what makes editing weights/thresholds/
+        prompts and re-ranking change the result.
         """
-        row = self.db.conn.execute("SELECT criteria_json FROM runs WHERE id = ?", (run_id,)).fetchone()
-        if row is None:
+        exists = self.db.conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone()
+        if exists is None:
             raise KeyError(run_id)
-        # Rebuild artifacts from cached images + results is equivalent to a fresh
-        # score over cache; simplest correct approach is to recompute from cv/embeddings.
-        cset = CriteriaSet.model_validate(json.loads(row["criteria_json"]))
+        _sid, cset = self._resolve_set(criteria_set_id)   # active set when None
+        with self.db.conn:
+            self.db.conn.execute(
+                "UPDATE runs SET criteria_json = ? WHERE id = ?",
+                (json.dumps(cset.model_dump(mode="json")), run_id),
+            )
         self._score_from_cache(run_id, cset)
 
     # --- internals ---------------------------------------------------------
@@ -236,7 +241,14 @@ class JobManager:
                 )
 
     def _score_from_cache(self, run_id: str, cset: CriteriaSet) -> None:
-        """Re-score a finished run from cached cv/embeddings (no decode)."""
+        """Re-score a finished run from cached cv/embeddings.
+
+        Self-healing: if the new criteria need semantic embeddings that an image
+        doesn't have cached yet (e.g. the first semantic criterion is added to a
+        previously technical-only run, or a cache file was deleted), the missing
+        embeddings are computed by decoding the source — no full folder rescan.
+        Images whose source file is gone are skipped.
+        """
         crits = cset.enabled
         needs_emb = any(c.type == "semantic" for c in crits)
         rows = self.db.conn.execute(
@@ -246,16 +258,58 @@ class JobManager:
             r["image_id"] for r in self.db.conn.execute(
                 "SELECT image_id FROM scores WHERE run_id = ?", (run_id,)).fetchall()
         ]
+        backend = get_backend() if needs_emb else None
+
         artifacts = []
+        pending: list[tuple[ImageArtifact, str, str]] = []   # (artifact, source path, hash)
         for image_id in ids:
             img = self.db.conn.execute("SELECT * FROM images WHERE id = ?", (image_id,)).fetchone()
             if img is None or not img["cv_json"]:
                 continue
             cv = json.loads(img["cv_json"])
             exif = json.loads(img["exif_json"]) if img["exif_json"] else {}
-            emb = np.load(img["embed_path"]) if needs_emb and img["embed_path"] else None
-            artifacts.append(ImageArtifact(image_id, Path(img["path"]).name, cv, emb, exif.get("datetime_original")))
-        backend = get_backend() if needs_emb else None
+            emb = None
+            if needs_emb and img["embed_path"] and Path(img["embed_path"]).exists():
+                emb = np.load(img["embed_path"])
+            art = ImageArtifact(image_id, Path(img["path"]).name, cv, emb, exif.get("datetime_original"))
+            artifacts.append(art)
+            if needs_emb and emb is None:
+                pending.append((art, img["path"], img["hash"]))
+
+        if pending:
+            self._embed_missing(pending, backend)
+
+        if needs_emb:  # drop images whose embedding couldn't be (re)built
+            artifacts = [a for a in artifacts if a.embedding is not None]
+
         prompt_cache = encode_prompts(crits, backend) if needs_emb else {}
         result = score_images(artifacts, crits, prompt_cache=prompt_cache)
         self._persist(run_id, result, crits)
+
+    def _embed_missing(self, pending: list[tuple], backend) -> None:
+        """Decode + embed images that lack a cached embedding, in batches."""
+        from ..ingest.scanner import FileRef
+
+        settings.embeddings_dir.mkdir(parents=True, exist_ok=True)
+        buf: list[tuple] = []   # (artifact, hash, preview)
+
+        def flush() -> None:
+            if not buf:
+                return
+            embs = backend.encode_images([p for _, _, p in buf])
+            for (art, h, _), emb in zip(buf, embs):
+                np.save(settings.embeddings_dir / f"{h}.npy", emb)
+                self._update_embed_path(art.image_id, str(settings.embeddings_dir / f"{h}.npy"))
+                art.embedding = emb
+            buf.clear()
+
+        for art, path, h in pending:
+            try:
+                ref = FileRef(path=path, hash=h, ext=Path(path).suffix.lower(), size=0)
+                preview = decode_preview(ref)
+            except Exception:
+                continue   # source missing/unreadable → leave embedding None (skipped upstream)
+            buf.append((art, h, preview))
+            if len(buf) >= settings.batch_size:
+                flush()
+        flush()
