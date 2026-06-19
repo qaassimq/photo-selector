@@ -18,6 +18,7 @@ from ..config import settings
 from ..criteria.io_json import export_set, import_document
 from ..criteria.repository import CriteriaRepository
 from ..criteria.schema import CriteriaSet
+from ..criteria.templates import build_template, list_templates
 from ..export.export import export_csv, export_json, load_run_meta, load_run_results
 from ..ingest.scanner import scan_folder
 from ..jobs.progress import run_progress
@@ -63,6 +64,28 @@ def list_sets(request: Request):
 @router.get("/criteria-sets/active")
 def get_active(request: Request):
     sid, cset = _repo(request).get_active()
+    return {"id": sid, "document": cset.model_dump(mode="json")}
+
+
+# Event-type preset templates. Declared before the `/{set_id}` routes so the
+# literal "templates" segment is not captured as a set id.
+@router.get("/criteria-sets/templates")
+def list_criteria_templates(request: Request):
+    return {"templates": list_templates()}
+
+
+@router.post("/criteria-sets/templates/{template_id}")
+def create_from_template(
+    request: Request,
+    template_id: str,
+    name: Optional[str] = Query(None),
+    activate: bool = Query(False),
+):
+    try:
+        cset = build_template(template_id, name)
+    except KeyError:
+        raise HTTPException(404, f"template not found: {template_id}")
+    sid = _repo(request).create_set(cset, active=activate)
     return {"id": sid, "document": cset.model_dump(mode="json")}
 
 

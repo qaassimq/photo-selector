@@ -32,6 +32,80 @@ export const useCriteriaStore = defineStore('criteria', {
         this.loading = false
       }
     },
+    async refreshSets() {
+      this.sets = (await api.listSets()).sets
+    },
+    // --- presets -----------------------------------------------------------
+    async switchTo(setId) {
+      // Make the chosen preset active and load it as the working copy. Any
+      // unsaved edits to the previous preset are discarded (the Save button
+      // commits them); switching is a deliberate "load this preset" action.
+      this.error = null
+      try {
+        await api.activateSet(setId)
+        const data = await api.getSet(setId)
+        this.setId = data.id
+        this.doc = data.document
+        await this.refreshSets()
+        return true
+      } catch (e) {
+        this.error = e?.response?.data?.detail || e.message
+        return false
+      }
+    },
+    async saveAsPreset(name) {
+      // Persist the current working copy as a NEW preset and switch to it.
+      this.error = null
+      try {
+        const doc = { ...this.doc, name }
+        const { id } = await api.createSet(doc, true)
+        this.setId = id
+        this.doc = doc
+        await this.refreshSets()
+        return id
+      } catch (e) {
+        this.error = e?.response?.data?.detail || JSON.stringify(e?.response?.data) || e.message
+        return null
+      }
+    },
+    async renameCurrent(name) {
+      this.error = null
+      this.doc.name = name
+      try {
+        await api.updateSet(this.setId, this.doc)
+        await this.refreshSets()
+        return true
+      } catch (e) {
+        this.error = e?.response?.data?.detail || e.message
+        return false
+      }
+    },
+    async deletePreset(setId) {
+      this.error = null
+      try {
+        await api.deleteSet(setId)
+        // If we deleted the open preset, fall back to whatever is active now.
+        if (setId === this.setId) await this.loadActive()
+        else await this.refreshSets()
+        return true
+      } catch (e) {
+        this.error = e?.response?.data?.detail || e.message
+        return false
+      }
+    },
+    async newFromTemplate(templateId, name = null) {
+      this.error = null
+      try {
+        const data = await api.createFromTemplate(templateId, name, true)
+        this.setId = data.id
+        this.doc = data.document
+        await this.refreshSets()
+        return data.id
+      } catch (e) {
+        this.error = e?.response?.data?.detail || e.message
+        return null
+      }
+    },
     addCriterion(type = 'technical') {
       const now = new Date().toISOString()
       const base = {

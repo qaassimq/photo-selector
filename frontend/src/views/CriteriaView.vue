@@ -12,10 +12,51 @@
       </v-btn>
       <v-btn variant="tonal" prepend-icon="mdi-text-search" @click="add('semantic')">Add semantic</v-btn>
     </div>
-    <p class="text-body-1 text-medium-emphasis mb-6">
+    <p class="text-body-1 text-medium-emphasis mb-4">
       Add, edit, weight, and threshold any criterion. Weight is the contribution to the overall
       score (normalized across enabled criteria). Threshold 0 = off.
     </p>
+
+    <!-- Preset bar: a preset is a saved, named criteria set for an event type -->
+    <v-card border flat class="pa-3 mb-6">
+      <div class="d-flex align-center flex-wrap ga-3">
+        <v-icon icon="mdi-bookmark-multiple" color="primary" />
+        <v-select
+          :model-value="store.setId"
+          :items="presetItems"
+          label="Preset"
+          density="compact"
+          hide-details
+          style="min-width: 240px; max-width: 340px"
+          @update:model-value="onSwitch"
+        />
+        <v-btn variant="tonal" prepend-icon="mdi-shape-plus" @click="openTemplates">
+          New from template
+        </v-btn>
+        <v-btn variant="text" prepend-icon="mdi-content-save-plus" @click="openSaveAs">
+          Save as preset
+        </v-btn>
+        <v-spacer />
+        <span class="text-caption text-medium-emphasis">{{ store.sets.length }} presets</span>
+        <v-menu>
+          <template #activator="{ props }">
+            <v-btn variant="text" icon="mdi-dots-vertical" v-bind="props" aria-label="Preset actions" />
+          </template>
+          <v-list density="compact">
+            <v-list-item prepend-icon="mdi-rename-box" title="Rename" @click="openRename" />
+            <v-list-item prepend-icon="mdi-content-copy" title="Duplicate" @click="openDuplicate" />
+            <v-divider />
+            <v-list-item
+              prepend-icon="mdi-delete"
+              title="Delete"
+              base-color="error"
+              :disabled="store.sets.length <= 1"
+              @click="openDeletePreset"
+            />
+          </v-list>
+        </v-menu>
+      </div>
+    </v-card>
 
     <v-alert v-if="store.error" type="error" variant="tonal" class="mb-4" :text="store.error" />
 
@@ -223,18 +264,174 @@
       </v-card>
     </v-dialog>
 
+    <!-- New from template -->
+    <v-dialog v-model="templatesDialog" max-width="640" scrollable>
+      <v-card class="pa-2">
+        <v-card-title class="d-flex align-center">
+          <v-icon icon="mdi-shape-plus" class="mr-2" />
+          New preset from event template
+        </v-card-title>
+        <v-card-subtitle>
+          Creates a new, fully editable preset and makes it active. Tweak it afterward like any other.
+        </v-card-subtitle>
+        <v-card-text>
+          <v-list lines="two" density="comfortable">
+            <v-list-item v-for="t in templates" :key="t.id" class="px-2">
+              <v-list-item-title class="font-weight-medium">
+                {{ t.name }}
+                <v-chip size="x-small" variant="outlined" class="ml-1">{{ t.criteria_count }} criteria</v-chip>
+              </v-list-item-title>
+              <v-list-item-subtitle>{{ t.description }}</v-list-item-subtitle>
+              <template #append>
+                <v-btn color="primary" variant="tonal" size="small" :loading="busy" @click="useTemplate(t)">
+                  Use
+                </v-btn>
+              </template>
+            </v-list-item>
+          </v-list>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="templatesDialog = false">Close</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Name a preset (save as / rename / duplicate) -->
+    <v-dialog v-model="nameDialog.open" max-width="460">
+      <v-card class="pa-2">
+        <v-card-title>{{ nameDialog.title }}</v-card-title>
+        <v-card-text>
+          <v-text-field
+            v-model="nameDialog.value"
+            label="Preset name"
+            autofocus
+            hide-details
+            @keyup.enter="confirmName"
+          />
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="nameDialog.open = false">Cancel</v-btn>
+          <v-btn color="primary" variant="tonal" :loading="busy" :disabled="!nameDialog.value.trim()" @click="confirmName">
+            {{ nameDialog.confirmText }}
+          </v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
+    <!-- Delete preset confirm -->
+    <v-dialog v-model="deletePresetDialog" max-width="440">
+      <v-card class="pa-2">
+        <v-card-title>Delete preset?</v-card-title>
+        <v-card-text>
+          “{{ store.doc?.name }}” and its criteria will be permanently removed. Past run results are
+          unaffected (each run keeps its own snapshot).
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn variant="text" @click="deletePresetDialog = false">Cancel</v-btn>
+          <v-btn color="error" variant="tonal" :loading="busy" @click="doDeletePreset">Delete</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-snackbar v-model="snackbar" :timeout="2500" color="success">{{ snackbarText }}</v-snackbar>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { api } from '../api/client'
 import { useCriteriaStore } from '../stores/criteria'
 
 const store = useCriteriaStore()
 const criteria = computed(() => store.criteria)
 const exportUrl = computed(() => (store.setId ? api.exportSetUrl(store.setId) : '#'))
+
+// --- presets ---
+const presetItems = computed(() => store.sets.map((s) => ({ title: s.name, value: s.id })))
+const busy = ref(false)
+const templatesDialog = ref(false)
+const templates = ref([])
+const deletePresetDialog = ref(false)
+const nameDialog = reactive({ open: false, title: '', value: '', confirmText: 'Save', action: null })
+
+async function onSwitch(setId) {
+  if (!setId || setId === store.setId) return
+  busy.value = true
+  const ok = await store.switchTo(setId)
+  busy.value = false
+  if (ok) flash(`Switched to “${store.doc.name}”`)
+}
+
+async function openTemplates() {
+  templatesDialog.value = true
+  if (!templates.value.length) {
+    try {
+      templates.value = (await api.listTemplates()).templates
+    } catch (e) {
+      store.error = e?.response?.data?.detail || e.message
+    }
+  }
+}
+async function useTemplate(t) {
+  busy.value = true
+  const id = await store.newFromTemplate(t.id)
+  busy.value = false
+  if (id) {
+    templatesDialog.value = false
+    flash(`Created “${store.doc.name}” — edit and Save anytime`)
+  }
+}
+
+function promptName({ title, value, confirmText, action }) {
+  nameDialog.title = title
+  nameDialog.value = value || ''
+  nameDialog.confirmText = confirmText || 'Save'
+  nameDialog.action = action
+  nameDialog.open = true
+}
+const openSaveAs = () =>
+  promptName({ title: 'Save as new preset', value: store.doc?.name || '', confirmText: 'Create',
+    action: (v) => store.saveAsPreset(v) })
+const openRename = () =>
+  promptName({ title: 'Rename preset', value: store.doc?.name || '', confirmText: 'Rename',
+    action: (v) => store.renameCurrent(v) })
+const openDuplicate = () =>
+  promptName({ title: 'Duplicate preset', value: `${store.doc?.name || 'Preset'} copy`, confirmText: 'Duplicate',
+    action: (v) => store.saveAsPreset(v) })
+
+async function confirmName() {
+  const v = nameDialog.value.trim()
+  if (!v || !nameDialog.action) return
+  busy.value = true
+  const res = await nameDialog.action(v)
+  busy.value = false
+  if (res) {
+    nameDialog.open = false
+    flash(`Saved “${v}”`)
+  }
+}
+
+function openDeletePreset() {
+  deletePresetDialog.value = true
+}
+async function doDeletePreset() {
+  const name = store.doc?.name
+  busy.value = true
+  const ok = await store.deletePreset(store.setId)
+  busy.value = false
+  if (ok) {
+    deletePresetDialog.value = false
+    flash(`Deleted “${name}”`)
+  }
+}
+
+function flash(msg) {
+  snackbarText.value = msg
+  snackbar.value = true
+}
 
 const dialog = ref(false)
 const editing = ref(null)

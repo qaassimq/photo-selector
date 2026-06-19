@@ -6,10 +6,16 @@ const http = axios.create({ baseURL: '/api', timeout: 60000 })
 export const api = {
   health: () => http.get('/health').then((r) => r.data),
 
-  // criteria sets
+  // criteria sets ("presets")
   listSets: () => http.get('/criteria-sets').then((r) => r.data),
   getActive: () => http.get('/criteria-sets/active').then((r) => r.data),
   getSet: (id) => http.get(`/criteria-sets/${id}`).then((r) => r.data),
+  listTemplates: () => http.get('/criteria-sets/templates').then((r) => r.data),
+  createFromTemplate: (templateId, name = null, activate = true) => {
+    const q = new URLSearchParams({ activate })
+    if (name) q.append('name', name)
+    return http.post(`/criteria-sets/templates/${templateId}?${q.toString()}`).then((r) => r.data)
+  },
   createSet: (doc, activate = false) =>
     http.post(`/criteria-sets?activate=${activate}`, doc).then((r) => r.data),
   updateSet: (id, doc) => http.put(`/criteria-sets/${id}`, doc).then((r) => r.data),
