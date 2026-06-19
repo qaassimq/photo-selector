@@ -27,6 +27,9 @@ def load_run_results(db: Database, run_id: str, *, include_gated: bool = True) -
         return None
     cset = CriteriaSet.model_validate(json.loads(run["criteria_json"]))
     by_id = {c.id: c for c in cset.criteria}
+    # Normalized weight shares over the enabled criteria — mirrors ranker.combine
+    # so the UI breakdown shows the same weight the score was actually built from.
+    wsum = sum(c.weight for c in cset.criteria if c.enabled) or 1.0
 
     score_rows = db.conn.execute(
         "SELECT s.image_id, s.overall, s.shortlisted, s.gated, s.rank, "
@@ -58,6 +61,7 @@ def load_run_results(db: Database, run_id: str, *, include_gated: bool = True) -
                 "raw": round(r["raw_value"], 4) if r["raw_value"] is not None else None,
                 "sub": round(r["sub_score"], 2) if r["sub_score"] is not None else None,
                 "effective_sub": round(r["effective_sub"], 2) if r["effective_sub"] is not None else None,
+                "weight_norm": round(c.weight / wsum, 4) if c.enabled else 0.0,
                 "threshold": c.threshold,
                 "threshold_mode": c.threshold_mode,
                 "triggered": bool(r["triggered"]),
@@ -124,5 +128,12 @@ def export_json(db: Database, run_id: str, *, shortlist_only: bool = False) -> d
         raise KeyError(run_id)
     if shortlist_only:
         data = dict(data)
-        data["images"] = [im for im in data["images"] if im["shortlisted"]]
+        imgs = [im for im in data["images"] if im["shortlisted"]]
+        data["images"] = imgs
+        # Keep counts consistent with the filtered payload (shortlisted are never gated).
+        data["counts"] = {
+            "total": len(imgs),
+            "shortlisted": len(imgs),
+            "gated": 0,
+        }
     return data

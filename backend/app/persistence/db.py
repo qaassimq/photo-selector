@@ -10,8 +10,8 @@ The DB is the system of record (plan §0.5). Tables:
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
-from typing import Optional
 
 SCHEMA_VERSION = 1
 
@@ -79,21 +79,40 @@ CREATE INDEX IF NOT EXISTS idx_results_run_img ON results(run_id, image_id);
 
 
 class Database:
-    """Thin wrapper around a single SQLite file."""
+    """Thin wrapper around a SQLite file with per-thread connections.
+
+    A single ``sqlite3.Connection`` is **not** safe for concurrent use, and
+    FastAPI runs sync endpoints in a threadpool — so parallel requests (e.g. the
+    grid firing many ``/thumbs`` fetches at once) used to collide on one shared
+    connection and raise ``InterfaceError: bad parameter or other API misuse``.
+    Each thread now gets its own connection; WAL mode lets those readers run
+    concurrently with the background scoring thread's writes.
+    """
 
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn: Optional[sqlite3.Connection] = None
+        self._local = threading.local()
+        self._lock = threading.Lock()
+        self._all_conns: list[sqlite3.Connection] = []
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")  # wait out the writer instead of erroring
+        with self._lock:
+            self._all_conns.append(conn)
+        return conn
 
     @property
     def conn(self) -> sqlite3.Connection:
-        if self._conn is None:
-            self._conn = sqlite3.connect(str(self.path), check_same_thread=False)
-            self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            self._conn.execute("PRAGMA foreign_keys=ON;")
-        return self._conn
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._connect()
+            self._local.conn = conn
+        return conn
 
     def init(self) -> "Database":
         cur = self.conn
@@ -110,9 +129,14 @@ class Database:
             cur.execute(f"PRAGMA user_version = {SCHEMA_VERSION};")
 
     def close(self) -> None:
-        if self._conn is not None:
-            self._conn.close()
-            self._conn = None
+        with self._lock:
+            for conn in self._all_conns:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001 — best-effort teardown
+                    pass
+            self._all_conns.clear()
+        self._local = threading.local()
 
 
 def connect(path: Path | str) -> Database:
