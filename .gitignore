@@ -16,6 +16,18 @@ data/
 frontend/node_modules/
 frontend/dist/
 
+# Packaging build artifacts (PyInstaller onedir + Inno Setup installer)
+build_pyi/
+dist/
+
+# Desktop packaging + ONNX export effort (recipes, launcher, bundled assets)
+photo_culling.spec
+installer.iss
+backend/run_desktop.py
+backend/app/scoring/clip_tokenizer.py
+backend/app/scoring/assets/
+tools/export_onnx.py
+
 # Logs
 *.log
 
